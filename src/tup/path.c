@@ -31,6 +31,7 @@
 #include "pel_group.h"
 #include "logging.h"
 #include "tent_list.h"
+#include "sha256.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,83 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sys/stat.h>
+
+/* Return a relative name only for paths inside the project, including its root. */
+const char *tup_project_relative_path(const char *path)
+{
+	const char *top = get_tup_top();
+	size_t len = get_tup_top_len();
+
+	if(strncmp(path, top, len) != 0)
+		return NULL;
+	if(path[len] == '\0')
+		return ".";
+	if(path[len] == '/')
+		return path + len + 1;
+	return NULL;
+}
+
+/* Hash each (name, type) independently and combine the hashes in any order.
+ * Names are unique within a directory, and readdir order is not stable. The
+ * result does not depend on inode, mtime or the contents of the entries.
+ */
+void tup_dir_signature_add(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], const char *name, unsigned char type)
+{
+	struct tup_sha256 hash;
+	unsigned char entry[TUP_DIR_SIGNATURE_SIZE];
+	unsigned int i;
+
+	if(strcmp(name, ".") == 0 || strcmp(name, "..") == 0 || strcmp(name, ".tup") == 0)
+		return;
+	tup_sha256_init(&hash);
+	tup_sha256_update(&hash, &type, sizeof(type));
+	tup_sha256_update(&hash, name, strlen(name));
+	tup_sha256_final(&hash, entry);
+	for(i = 0; i < sizeof(entry); i++)
+		signature[i] ^= entry[i];
+}
+
+/* Recheck only previously listed project directories. Never enumerate an
+ * external directory if a project path has since become a symlink to it.
+ * Return 1 if there is no longer a project directory at this path.
+ */
+int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE])
+{
+#ifndef _WIN32
+	char *resolved = realpath(path, NULL);
+	DIR *dir;
+	struct dirent *entry;
+	int error;
+
+	if(!resolved)
+		return 1;
+	if(!tup_project_relative_path(resolved)) {
+		free(resolved);
+		return 1;
+	}
+	dir = opendir(resolved);
+	free(resolved);
+	if(!dir)
+		return 1;
+	memset(signature, 0, TUP_DIR_SIGNATURE_SIZE);
+	for(;;) {
+		errno = 0;
+		entry = readdir(dir);
+		if(!entry)
+			break;
+		tup_dir_signature_add(signature, entry->d_name, entry->d_type);
+	}
+	error = errno;
+	if(closedir(dir) < 0 || error)
+		return 1;
+	return 0;
+#else
+	/* The Windows server does not currently record directory listings. */
+	(void)path;
+	(void)signature;
+	return 1;
+#endif
+}
 
 static int watch_path_internal(tupid_t dt, const char *file,
 			       int (*callback)(tupid_t newdt, const char *file, int *skip))

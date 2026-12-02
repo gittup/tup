@@ -1640,7 +1640,8 @@ static int process_update_nodes(int argc, char **argv, int *num_pruned)
 	struct graph g;
 	int rc = 0;
 
-	tup_db_begin();
+	if(tup_db_begin() < 0 || tup_db_check_directory_reads() < 0)
+		return -1;
 	if(create_graph(&g, TUP_NODE_CMD) < 0)
 		return -1;
 	if(tup_db_select_node_by_flags(build_graph_non_transient_cb, &g, TUP_FLAGS_MODIFY) < 0)
@@ -1761,6 +1762,8 @@ static int check_update_todo(int argc, char **argv)
 	int stuff_todo = 0;
 	int num_pruned = 0;
 
+	if(tup_db_check_directory_reads() < 0)
+		return -1;
 	if(create_graph(&g, TUP_NODE_CMD) < 0)
 		return -1;
 	if(tup_db_select_node_by_flags(build_graph_cb, &g, TUP_FLAGS_MODIFY) < 0)

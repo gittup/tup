@@ -24,6 +24,12 @@
 #include "tupid.h"
 #include "tupid_tree.h"
 
+#define TUP_DIR_SIGNATURE_SIZE 32
+
+const char *tup_project_relative_path(const char *path);
+void tup_dir_signature_add(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], const char *name, unsigned char type);
+int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE]);
+
 int watch_path(tupid_t dt, const char *file,
 	       int (*callback)(tupid_t newdt, const char *file, int *skip));
 int tup_scan(void);
