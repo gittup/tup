@@ -54,6 +54,7 @@ int init_file_info(struct file_info *info, int do_unlink)
 	TAILQ_INIT(&info->write_list);
 	TAILQ_INIT(&info->unlink_list);
 	TAILQ_INIT(&info->var_list);
+	LIST_INIT(&info->directory_reads);
 	TAILQ_INIT(&info->mapping_list);
 	TAILQ_INIT(&info->tmpdir_list);
 	tent_tree_init(&info->sticky_root);
@@ -72,12 +73,42 @@ int init_file_info(struct file_info *info, int do_unlink)
 
 void cleanup_file_info(struct file_info *info)
 {
+	struct directory_read *read;
+
+	while((read = LIST_FIRST(&info->directory_reads)) != NULL) {
+		LIST_REMOVE(read, list);
+		free(read);
+	}
 	free_tent_tree(&info->exclusion_root);
 	free_tent_tree(&info->output_root);
 	free_tent_tree(&info->used_groups_root);
 	free_tent_tree(&info->group_sticky_root);
 	free_tent_tree(&info->normal_root);
 	free_tent_tree(&info->sticky_root);
+}
+
+int record_directory_read(struct file_info *info, const char *path,
+			  const unsigned char signature[TUP_DIR_SIGNATURE_SIZE])
+{
+	struct directory_read *read;
+	size_t len = strlen(path) + 1;
+
+	/* Keep the first view if a listing changes during the command. That
+	 * way the next update can pick up changes that happened during the run.
+	 */
+	LIST_FOREACH(read, &info->directory_reads, list) {
+		if(strcmp(read->path, path) == 0)
+			return 0;
+	}
+	read = malloc(sizeof(*read) + len);
+	if(!read) {
+		perror("malloc");
+		return -1;
+	}
+	memcpy(read->path, path, len);
+	memcpy(read->signature, signature, sizeof(read->signature));
+	LIST_INSERT_HEAD(&info->directory_reads, read, list);
+	return 0;
 }
 
 void finfo_lock(struct file_info *info)
@@ -229,6 +260,45 @@ int handle_open_file(enum access_type at, const char *filename,
 	return rc;
 }
 
+static int save_directory_reads(tupid_t cmdid, struct file_info *info)
+{
+#ifndef _WIN32
+	struct directory_read *read;
+	/* The runtime signature hashes the backing directory, not the job's
+	 * private mappings. Add back only this command's published outputs;
+	 * a fresh listing could inadvertently include new inputs it never saw.
+	 */
+	LIST_FOREACH(read, &info->directory_reads, list) {
+		struct tent_tree *output;
+		RB_FOREACH(output, tent_entries, &info->output_root) {
+			struct tup_entry *tent = output->tent;
+			char dir[PATH_MAX];
+			char absolute_dir[PATH_MAX];
+			char relative[PATH_MAX];
+			struct stat st;
+
+			if(snprint_tup_entry(dir, sizeof(dir), tent->parent) >= (int)sizeof(dir))
+				return -1;
+			if(strcmp(*dir ? dir + 1 : ".", read->path) != 0)
+				continue;
+			if(snprintf(relative, sizeof(relative), ".%s/%s", dir, tent->name.s) >= (int)sizeof(relative) ||
+			   snprintf(absolute_dir, sizeof(absolute_dir), "%s%s", get_tup_top(), dir) >= (int)sizeof(absolute_dir))
+				return -1;
+			if(fstatat(tup_top_fd(), relative, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+				if(errno == ENOENT)
+					continue;
+				perror(relative);
+				return -1;
+			}
+			if(tup_dir_signature_add_path(read->signature, absolute_dir, tent->name.s,
+						      (st.st_mode & S_IFMT) >> 12, &info->exclusion_root) < 0)
+				return -1;
+		}
+	}
+#endif
+	return tup_db_save_directory_reads(cmdid, &info->directory_reads);
+}
+
 int write_files(FILE *f, tupid_t cmdid, struct file_info *info, int *warnings,
 		enum check_type_t check_only,
 		int full_deps, tupid_t vardt,
@@ -284,6 +354,8 @@ int write_files(FILE *f, tupid_t cmdid, struct file_info *info, int *warnings,
 	if(check_only != CHECK_SIGNALLED) {
 		rc2 = update_read_info(f, cmdid, info, full_deps, vardt, important_link_removed);
 	}
+	if(rc1 == 0 && rc2 == 0 && check_only == CHECK_SUCCESS)
+		rc2 = save_directory_reads(cmdid, info);
 	finfo_unlock(info);
 
 	if(rc1 == 0 && rc2 == 0)

@@ -822,12 +822,12 @@ int exclusion_match(FILE *f, struct tent_entries *exclusion_root, const char *s,
 		pcre2_match_data_free(re_match);
 		if(rc >= 0) {
 			*match = tt->tent;
-			if(do_verbose) {
+			if(f && do_verbose) {
 				fprintf(f, "tup info: Ignoring file '%s' because it matched the regex '%s'\n", s, tt->tent->name.s);
 			}
 			break;
 		} else if(rc != PCRE2_ERROR_NOMATCH) {
-			fprintf(f, "tup error: Regex failed to execute: %s\n", tt->tent->name.s);
+			fprintf(f ? f : stderr, "tup error: Regex failed to execute: %s\n", tt->tent->name.s);
 			return -1;
 		}
 	}

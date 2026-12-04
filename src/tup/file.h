@@ -29,6 +29,7 @@
 #include "thread_tree.h"
 #include "pel_group.h"
 #include "entry.h"
+#include "path.h"
 #include <stdio.h>
 #include <pthread.h>
 
@@ -54,6 +55,13 @@ struct file_entry {
 };
 TAILQ_HEAD(file_entry_head, file_entry);
 
+struct directory_read {
+	LIST_ENTRY(directory_read) list;
+	unsigned char signature[TUP_DIR_SIGNATURE_SIZE];
+	char path[];
+};
+LIST_HEAD(directory_read_head, directory_read);
+
 struct file_info {
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
@@ -62,6 +70,7 @@ struct file_info {
 	struct file_entry_head write_list;
 	struct file_entry_head unlink_list;
 	struct file_entry_head var_list;
+	struct directory_read_head directory_reads;
 	struct mapping_head mapping_list;
 	struct tmpdir_head tmpdir_list;
 	struct tent_entries sticky_root;
@@ -92,6 +101,8 @@ int handle_file(enum access_type at, const char *filename, const char *file2,
 int handle_open_file(enum access_type at, const char *filename,
 		     struct file_info *info);
 int handle_rename(const char *from, const char *to, struct file_info *info);
+int record_directory_read(struct file_info *info, const char *path,
+			  const unsigned char signature[TUP_DIR_SIGNATURE_SIZE]);
 int write_files(FILE *f, tupid_t cmdid, struct file_info *info, int *warnings,
 		enum check_type_t check_only,
 		int full_deps, tupid_t vardt,

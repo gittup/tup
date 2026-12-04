@@ -542,36 +542,54 @@ static int tup_fs_readlink(const char *path, char *buf, size_t size)
 	return 0;
 }
 
-static void add_dir_entries(DIR *dp, void *buf, fuse_fill_dir_t filler,
-			    int ignore_dot_tup)
+static int add_dir_entries(DIR *dp, void *buf, fuse_fill_dir_t filler,
+			   int ignore_dot_tup, unsigned char *signature,
+			   const char *path, struct tent_entries *exclusions)
 {
 	struct dirent *de;
-	while((de = readdir(dp)) != NULL) {
+	for(;;) {
 		struct stat st;
+		errno = 0;
+		de = readdir(dp);
+		if(!de)
+			return errno == 0;
 		memset(&st, 0, sizeof(st));
 		st.st_ino = de->d_ino;
 		st.st_mode = de->d_type << 12;
 
+		if(signature && tup_dir_signature_add_path(signature, path, de->d_name,
+							  de->d_type, exclusions) < 0)
+			return -EIO;
 		if(!ignore_dot_tup || strcmp(de->d_name, ".tup") != 0)
 			if(mfiller(buf, de->d_name, &st, 0))
-				break;
+				return 0;
 	}
 }
 
 static int fill_actual_directory(const char *peeled, void *buf,
-				 fuse_fill_dir_t filler, int ignore_dot_tup)
+				 fuse_fill_dir_t filler, int ignore_dot_tup,
+				 unsigned char *signature, int *complete,
+				 struct tent_entries *exclusions)
 {
 	DIR *dp;
 	int fd;
 
 	fd = openat(tup_top_fd(), peeled, O_RDONLY);
 	if(fd >= 0) {
+		int rc;
 		dp = fdopendir(fd);
-		if(dp == NULL)
-			return -errno;
+		if(dp == NULL) {
+			rc = -errno;
+			close(fd);
+			return rc;
+		}
 
-		add_dir_entries(dp, buf, filler, ignore_dot_tup);
+		rc = add_dir_entries(dp, buf, filler, ignore_dot_tup, signature, peeled, exclusions);
 		closedir(dp);
+		if(rc < 0)
+			return rc;
+		if(complete)
+			*complete = rc;
 	}
 	return 0;
 }
@@ -584,7 +602,7 @@ static int readdir_parser(const char *path, void *buf, fuse_fill_dir_t filler)
 			return -EPERM;
 	} else {
 		/* t4052 */
-		return fill_actual_directory(path, buf, filler, 0);
+		return fill_actual_directory(path, buf, filler, 0, NULL, NULL, NULL);
 	}
 	return 0;
 }
@@ -600,6 +618,10 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 	const char *peeled;
 	struct file_info *finfo;
 	int is_tmpdir = 0;
+	int complete = 0;
+	int rc;
+	const char *project_path;
+	unsigned char signature[TUP_DIR_SIGNATURE_SIZE] = {0};
 
 	(void) offset;
 	(void) fi;
@@ -621,7 +643,6 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 		 * the filesystem.
 		 */
 		if(server_mode == SERVER_PARSER_MODE) {
-			int rc;
 			rc = readdir_parser(peeled, buf, filler);
 			if(rc < 0) {
 				finfo->server_fail = 1;
@@ -693,7 +714,7 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 				const char *realname;
 
 				if(fstat(tup_top_fd(), &st) < 0) {
-					int rc = -errno;
+					rc = -errno;
 					fprintf(stderr, "tup error: Unable to stat .tup directory\n");
 					put_finfo(finfo);
 					return rc;
@@ -723,7 +744,17 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 	/* If finfo is NULL, we're outside of tup, so we don't need to ignore
 	 * any files called '.tup' in that case.
 	 */
-	return fill_actual_directory(peeled, buf, filler, finfo != NULL);
+	finfo = get_finfo(path);
+	project_path = finfo && !is_hidden(peeled) ? tup_project_relative_path(peeled) : NULL;
+	rc = fill_actual_directory(peeled, buf, filler, finfo != NULL,
+				   project_path ? signature : NULL, &complete,
+				   finfo ? &finfo->exclusion_root : NULL);
+	if(finfo) {
+		if(rc == 0 && project_path && complete && record_directory_read(finfo, project_path, signature) < 0)
+			rc = -ENOMEM;
+		put_finfo(finfo);
+	}
+	return rc;
 }
 
 static int mknod_internal(const char *path, mode_t mode, int flags, int close_fd)
