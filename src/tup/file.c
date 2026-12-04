@@ -260,6 +260,45 @@ int handle_open_file(enum access_type at, const char *filename,
 	return rc;
 }
 
+static int save_directory_reads(tupid_t cmdid, struct file_info *info)
+{
+#ifndef _WIN32
+	struct directory_read *read;
+	/* The runtime signature hashes the backing directory, not the job's
+	 * private mappings. Add back only this command's published outputs;
+	 * a fresh listing could inadvertently include new inputs it never saw.
+	 */
+	LIST_FOREACH(read, &info->directory_reads, list) {
+		struct tent_tree *output;
+		RB_FOREACH(output, tent_entries, &info->output_root) {
+			struct tup_entry *tent = output->tent;
+			char dir[PATH_MAX];
+			char absolute_dir[PATH_MAX];
+			char relative[PATH_MAX];
+			struct stat st;
+
+			if(snprint_tup_entry(dir, sizeof(dir), tent->parent) >= (int)sizeof(dir))
+				return -1;
+			if(strcmp(*dir ? dir + 1 : ".", read->path) != 0)
+				continue;
+			if(snprintf(relative, sizeof(relative), ".%s/%s", dir, tent->name.s) >= (int)sizeof(relative) ||
+			   snprintf(absolute_dir, sizeof(absolute_dir), "%s%s", get_tup_top(), dir) >= (int)sizeof(absolute_dir))
+				return -1;
+			if(fstatat(tup_top_fd(), relative, &st, AT_SYMLINK_NOFOLLOW) < 0) {
+				if(errno == ENOENT)
+					continue;
+				perror(relative);
+				return -1;
+			}
+			if(tup_dir_signature_add_path(read->signature, absolute_dir, tent->name.s,
+						      (st.st_mode & S_IFMT) >> 12, &info->exclusion_root) < 0)
+				return -1;
+		}
+	}
+#endif
+	return tup_db_save_directory_reads(cmdid, &info->directory_reads);
+}
+
 int write_files(FILE *f, tupid_t cmdid, struct file_info *info, int *warnings,
 		enum check_type_t check_only,
 		int full_deps, tupid_t vardt,
@@ -316,7 +355,7 @@ int write_files(FILE *f, tupid_t cmdid, struct file_info *info, int *warnings,
 		rc2 = update_read_info(f, cmdid, info, full_deps, vardt, important_link_removed);
 	}
 	if(rc1 == 0 && rc2 == 0 && check_only == CHECK_SUCCESS)
-		rc2 = tup_db_save_directory_reads(cmdid, &info->directory_reads);
+		rc2 = save_directory_reads(cmdid, info);
 	finfo_unlock(info);
 
 	if(rc1 == 0 && rc2 == 0)

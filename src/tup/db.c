@@ -2864,10 +2864,20 @@ error:
 	return -1;
 }
 
-int tup_db_check_directory_reads(void)
+int tup_db_select_changed_directory_reads(int (*callback)(void *, struct tup_entry *), void *data)
 {
 	sqlite3_stmt **stmt = &stmts[DB_DIRECTORY_READ_SELECT];
-	const char *sql = "select path, cmdid, signature from directory_read order by path";
+	const char *sql = "select path, cmdid, signature, exists("
+		"select 1 from normal_link l join node n on n.id=l.to_id where l.from_id=cmdid and n.dir=?"
+		") from directory_read order by path";
+	struct filtered_read {
+		LIST_ENTRY(filtered_read) list;
+		tupid_t cmdid;
+		unsigned char signature[TUP_DIR_SIGNATURE_SIZE];
+		char path[];
+	};
+	LIST_HEAD(, filtered_read) filtered_reads = LIST_HEAD_INITIALIZER(filtered_reads);
+	struct filtered_read *read;
 	struct tupid_entries changed = {NULL};
 	struct tupid_tree *cmd;
 	unsigned char signature[TUP_DIR_SIGNATURE_SIZE];
@@ -2879,10 +2889,33 @@ int tup_db_check_directory_reads(void)
 	transaction_check("%s", sql);
 	if(!*stmt && sqlite3_prepare_v2(tup_db, sql, -1, stmt, NULL) != SQLITE_OK)
 		goto error;
+	if(sqlite3_bind_int64(*stmt, 1, local_exclusion_dt) != SQLITE_OK)
+		goto error;
 	while((rc = sqlite3_step(*stmt)) == SQLITE_ROW) {
 		const char *path = (const char *)sqlite3_column_text(*stmt, 0);
+		tupid_t cmdid = sqlite3_column_int64(*stmt, 1);
+		const void *saved = sqlite3_column_blob(*stmt, 2);
 		if(!path)
 			goto error;
+		if(sqlite3_column_bytes(*stmt, 2) != sizeof(signature)) {
+			if(tupid_tree_add_dup(&changed, cmdid) < 0)
+				goto out;
+			continue;
+		}
+		/* The DB helpers for loading exclusions need the current query
+		 * reset first. Most commands can share the unfiltered scan.
+		 */
+		if(sqlite3_column_int(*stmt, 3)) {
+			size_t len = strlen(path) + 1;
+			read = malloc(sizeof(*read) + len);
+			if(!read)
+				goto out;
+			read->cmdid = cmdid;
+			memcpy(read->path, path, len);
+			memcpy(read->signature, saved, sizeof(read->signature));
+			LIST_INSERT_HEAD(&filtered_reads, read, list);
+			continue;
+		}
 		if(!previous_path || strcmp(previous_path, path) != 0) {
 			free(previous_path);
 			previous_path = strdup(path);
@@ -2890,11 +2923,10 @@ int tup_db_check_directory_reads(void)
 				perror("strdup");
 				goto out;
 			}
-			missing = tup_dir_signature(path, signature);
+			missing = tup_dir_signature(path, signature, NULL);
 		}
-		if(missing || sqlite3_column_bytes(*stmt, 2) != sizeof(signature) ||
-		   memcmp(signature, sqlite3_column_blob(*stmt, 2), sizeof(signature)) != 0) {
-			if(tupid_tree_add_dup(&changed, sqlite3_column_int64(*stmt, 1)) < 0)
+		if(missing || memcmp(signature, saved, sizeof(signature)) != 0) {
+			if(tupid_tree_add_dup(&changed, cmdid) < 0)
 				goto out;
 		}
 	}
@@ -2908,9 +2940,27 @@ out:
 	free(previous_path);
 	if(*stmt && msqlite3_reset(*stmt) != SQLITE_OK)
 		result = -1;
+	while((read = LIST_FIRST(&filtered_reads)) != NULL) {
+		LIST_REMOVE(read, list);
+		if(result == 0) {
+			struct tent_entries outputs = TENT_ENTRIES_INITIALIZER;
+			struct tent_entries exclusions = TENT_ENTRIES_INITIALIZER;
+			if(tup_db_get_outputs(read->cmdid, &outputs, &exclusions, NULL) < 0) {
+				result = -1;
+			} else if(tup_dir_signature(read->path, signature, &exclusions) ||
+				  memcmp(signature, read->signature, sizeof(signature)) != 0) {
+				if(tupid_tree_add_dup(&changed, read->cmdid) < 0)
+					result = -1;
+			}
+			free_tent_tree(&outputs);
+			free_tent_tree(&exclusions);
+		}
+		free(read);
+	}
 	if(result == 0) {
 		RB_FOREACH(cmd, tupid_entries, &changed) {
-			if(tup_db_add_modify_list(cmd->tupid) < 0) {
+			struct tup_entry *tent;
+			if(tup_entry_add(cmd->tupid, &tent) < 0 || callback(data, tent) < 0) {
 				result = -1;
 				break;
 			}

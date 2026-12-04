@@ -1640,11 +1640,16 @@ static int process_update_nodes(int argc, char **argv, int *num_pruned)
 	struct graph g;
 	int rc = 0;
 
-	if(tup_db_begin() < 0 || tup_db_check_directory_reads() < 0)
+	if(tup_db_begin() < 0)
 		return -1;
 	if(create_graph(&g, TUP_NODE_CMD) < 0)
 		return -1;
 	if(tup_db_select_node_by_flags(build_graph_non_transient_cb, &g, TUP_FLAGS_MODIFY) < 0)
+		return -1;
+	/* A partial update may skip these rules. Re-evaluate the listing on the
+	 * next invocation rather than leaving a sticky reason in modify_list.
+	 */
+	if(tup_db_select_changed_directory_reads(build_graph_recheck_cb, &g) < 0)
 		return -1;
 
 	/* Commands in the transient list have to be processed, and we have to
@@ -1762,11 +1767,11 @@ static int check_update_todo(int argc, char **argv)
 	int stuff_todo = 0;
 	int num_pruned = 0;
 
-	if(tup_db_check_directory_reads() < 0)
-		return -1;
 	if(create_graph(&g, TUP_NODE_CMD) < 0)
 		return -1;
 	if(tup_db_select_node_by_flags(build_graph_cb, &g, TUP_FLAGS_MODIFY) < 0)
+		return -1;
+	if(tup_db_select_changed_directory_reads(build_graph_recheck_cb, &g) < 0)
 		return -1;
 	if(build_graph(&g) < 0)
 		return -1;
@@ -2114,10 +2119,25 @@ static int create_work(struct graph *g, struct node *n)
 	return rc;
 }
 
+static int modify_command_cb(void *arg, struct tup_entry *tent)
+{
+	(void)arg;
+	if(tent->type == TUP_NODE_CMD)
+		return tup_db_add_modify_list(tent->tnode.tupid);
+	return 0;
+}
+
 static int modify_outputs(struct node *n)
 {
 	struct edge *e;
 	int rc = 0;
+
+	/* A partial update may have pruned these consumers without persisting
+	 * their dirtiness. Only persist it once their input actually changed.
+	 */
+	if(n->recheck_only && n->transient != TRANSIENT_DELETE &&
+	   tup_db_select_node_by_link(modify_command_cb, NULL, n->tnode.tupid) < 0)
+		return -1;
 
 	LIST_FOREACH(e, &n->edges, list) {
 		if(e->style & TUP_LINK_NORMAL) {
@@ -2141,6 +2161,18 @@ static int update_work(struct graph *g, struct node *n)
 
 	if(n->tent->type == TUP_NODE_CMD) {
 		if(!n->skip) {
+			/* A failed execution may have removed the previous outputs,
+			 * even if its listing subsequently reverts.
+			 */
+			if(n->recheck_only) {
+				pthread_mutex_lock(&db_mutex);
+				rc = tup_db_add_modify_list(n->tnode.tupid);
+				if(rc == 0 && is_transient_tent(n->tent))
+					rc = tup_db_add_transient_list(n->tnode.tupid);
+				pthread_mutex_unlock(&db_mutex);
+				if(rc < 0)
+					return -1;
+			}
 			pthread_mutex_lock(&display_mutex);
 			jobs_active++;
 			show_progress(jobs_active, TUP_NODE_CMD);

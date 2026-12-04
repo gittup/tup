@@ -28,7 +28,11 @@
 
 const char *tup_project_relative_path(const char *path);
 void tup_dir_signature_add(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], const char *name, unsigned char type);
-int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE]);
+struct tent_entries;
+int tup_dir_signature_add_path(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], const char *dir,
+			       const char *name, unsigned char type, struct tent_entries *exclusions);
+int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE],
+		      struct tent_entries *exclusions);
 
 int watch_path(tupid_t dt, const char *file,
 	       int (*callback)(tupid_t newdt, const char *file, int *skip));

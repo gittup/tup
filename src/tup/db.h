@@ -50,7 +50,7 @@ struct tent_list_head;
 int tup_db_open(void);
 int tup_db_close(void);
 int tup_db_save_directory_reads(tupid_t cmdid, const struct directory_read_head *reads);
-int tup_db_check_directory_reads(void);
+int tup_db_select_changed_directory_reads(int (*callback)(void *, struct tup_entry *), void *data);
 int tup_db_create(int db_sync, int memory_db);
 int tup_db_begin(void);
 int tup_db_commit(void);

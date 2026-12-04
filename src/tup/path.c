@@ -75,17 +75,37 @@ void tup_dir_signature_add(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], cons
 		signature[i] ^= entry[i];
 }
 
+int tup_dir_signature_add_path(unsigned char signature[TUP_DIR_SIGNATURE_SIZE], const char *dir,
+			       const char *name, unsigned char type, struct tent_entries *exclusions)
+{
+	if(exclusions && !RB_EMPTY(exclusions)) {
+		char path[PATH_MAX];
+		struct tup_entry *match;
+		if(snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path))
+			return -1;
+		if(exclusion_match(NULL, exclusions, path, &match) < 0)
+			return -1;
+		if(match)
+			return 0;
+	}
+	tup_dir_signature_add(signature, name, type);
+	return 0;
+}
+
 /* Recheck only previously listed project directories. Never enumerate an
  * external directory if a project path has since become a symlink to it.
- * Return 1 if there is no longer a project directory at this path.
+ * Return 1 if the signature cannot be calculated.
  */
-int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE])
+int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATURE_SIZE],
+		      struct tent_entries *exclusions)
 {
 #ifndef _WIN32
 	char *resolved = realpath(path, NULL);
 	DIR *dir;
 	struct dirent *entry;
-	int error;
+	int error = 0;
+	char dirpath[PATH_MAX];
+	int root = strcmp(path, ".") == 0;
 
 	if(!resolved)
 		return 1;
@@ -97,15 +117,24 @@ int tup_dir_signature(const char *path, unsigned char signature[TUP_DIR_SIGNATUR
 	free(resolved);
 	if(!dir)
 		return 1;
+	if(snprintf(dirpath, sizeof(dirpath), "%s%s%s", get_tup_top(),
+		    root ? "" : "/", root ? "" : path) >= (int)sizeof(dirpath)) {
+		closedir(dir);
+		return 1;
+	}
 	memset(signature, 0, TUP_DIR_SIGNATURE_SIZE);
 	for(;;) {
 		errno = 0;
 		entry = readdir(dir);
-		if(!entry)
+		if(!entry) {
+			error = errno;
 			break;
-		tup_dir_signature_add(signature, entry->d_name, entry->d_type);
+		}
+		if(tup_dir_signature_add_path(signature, dirpath, entry->d_name, entry->d_type, exclusions) < 0) {
+			error = 1;
+			break;
+		}
 	}
-	error = errno;
 	if(closedir(dir) < 0 || error)
 		return 1;
 	return 0;
