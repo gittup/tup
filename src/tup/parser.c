@@ -3422,6 +3422,48 @@ struct command_split {
 	const char *cmd;
 };
 
+static int validate_command_flags(struct tupfile *tf, const struct command_split *cs)
+{
+	int i;
+	for(i=0; i<cs->flagslen; i++) {
+		switch(cs->flags[i]) {
+			case 'b':
+			case 'c':
+			case 'j':
+			case 'o':
+			case 's':
+			case 't':
+				break;
+			default:
+				fprintf(tf->f, "tup error: Unknown ^-flag: '%c'\n", cs->flags[i]);
+				return -1;
+		}
+	}
+	return 0;
+}
+
+static int command_flags_require_update(const char *old_flags, int old_flagslen,
+					const char *new_flags, int new_flagslen)
+{
+	int old_i = 0;
+	int new_i = 0;
+
+	/* Streaming output ('s') and compile_commands.json membership ('j') are
+	 * presentation/database metadata. Treat every other flag as meaningful,
+	 * including flags added by integrations that may not be known here yet.
+	 */
+	while(1) {
+		while(old_i < old_flagslen && (old_flags[old_i] == 's' || old_flags[old_i] == 'j'))
+			old_i++;
+		while(new_i < new_flagslen && (new_flags[new_i] == 's' || new_flags[new_i] == 'j'))
+			new_i++;
+		if(old_i == old_flagslen || new_i == new_flagslen)
+			return old_i != old_flagslen || new_i != new_flagslen;
+		if(old_flags[old_i++] != new_flags[new_i++])
+			return 1;
+	}
+}
+
 static int split_command_string(struct tupfile *tf, const char *cmd, struct command_split *cs)
 {
 	cs->flags = "";
@@ -3514,6 +3556,8 @@ static int do_rule(struct tupfile *tf, struct rule *r, struct name_list *nl,
 	}
 
 	if(split_command_string(tf, r->command, &cs) < 0)
+		return -1;
+	if(validate_command_flags(tf, &cs) < 0)
 		return -1;
 	if(memchr(cs.flags, 't', cs.flagslen) != NULL)
 		transient_outputs = 1;
@@ -3626,6 +3670,8 @@ static int do_rule(struct tupfile *tf, struct rule *r, struct name_list *nl,
 				return -1;
 		}
 		if(cmdtent->flagslen != cs.flagslen || (cs.flagslen > 0 && strncmp(cmdtent->flags, cs.flags, cs.flagslen)) != 0) {
+			int flags_require_update = command_flags_require_update(cmdtent->flags, cmdtent->flagslen,
+									cs.flags, cs.flagslen);
 			if(tf->refactoring) {
 				fprintf(tf->f, "tup refactoring error: Attempting to modify a command's flags:\n");
 				fprintf(tf->f, "Old: '%.*s'\n", cmdtent->flagslen, cmdtent->flags);
@@ -3634,7 +3680,8 @@ static int do_rule(struct tupfile *tf, struct rule *r, struct name_list *nl,
 			}
 			if(tup_db_set_flags(cmdtent, cs.flags, cs.flagslen) < 0)
 				return -1;
-			command_modified = 1;
+			if(flags_require_update)
+				command_modified = 1;
 		}
 	}
 

@@ -38,8 +38,8 @@ echo third | diff - tests/output
 echo third | diff - follow/output
 update_null
 
-# Flags are deliberately not reversible signature causes.
-rules '^s^' temporary
+# Execution flags are deliberately not reversible signature causes.
+rules '^b^' temporary
 update_partial compile
 rules '' original
 update > .tup/flag-output
