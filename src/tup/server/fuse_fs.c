@@ -579,7 +579,7 @@ static int fill_actual_directory(const char *peeled, void *buf,
 		int rc;
 		dp = fdopendir(fd);
 		if(dp == NULL) {
-			int rc = -errno;
+			rc = -errno;
 			close(fd);
 			return rc;
 		}
@@ -643,7 +643,6 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 		 * the filesystem.
 		 */
 		if(server_mode == SERVER_PARSER_MODE) {
-			int rc;
 			rc = readdir_parser(peeled, buf, filler);
 			if(rc < 0) {
 				finfo->server_fail = 1;
@@ -715,7 +714,7 @@ static int tup_fs_readdir(const char *path, void *buf, fuse_fill_dir_t filler,
 				const char *realname;
 
 				if(fstat(tup_top_fd(), &st) < 0) {
-					int rc = -errno;
+					rc = -errno;
 					fprintf(stderr, "tup error: Unable to stat .tup directory\n");
 					put_finfo(finfo);
 					return rc;
